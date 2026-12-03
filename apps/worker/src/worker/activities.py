@@ -27,7 +27,8 @@ PARIS = etoro_lib.PARIS
 M15 = etoro_lib.M15
 H1 = etoro_lib.H1
 CANDLES_M15 = 60
-CANDLES_H1 = 210          # EMA200 needs 200 closed H1 bars + warm-up margin
+CANDLES_H1 = 211          # candles API returns `count` bars incl. the forming one: ask 211
+                           # -> 210 CLOSED bars (EMA200 needs 200 + warm-up margin)
 SCAN_PAUSE_S = 1.2        # pacing between instrument reads (shared 60 req/min:
                            # 17 H1 + rates + few M15 -> worst case ~38 req/poll)
 
