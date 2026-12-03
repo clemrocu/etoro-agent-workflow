@@ -150,23 +150,33 @@ async def evaluate(
         return {"action": "skip", "reason": "guardrail: markets unreadable"}
     decision = strategy.decide(markets, state, config)
     if decision.action == "skip":
-        return {"action": "skip", "reason": decision.reason}
+        return {"action": "skip", "reason": decision.reason,
+                "symbol": decision.symbol, "score": decision.score}
     snap = markets.get(decision.instrument_id) or {}
     if snap.get("read_error"):
-        return {"action": "skip", "reason": f"guardrail: market of {decision.symbol} unreadable"}
+        return {"action": "skip", "reason": f"guardrail: market of {decision.symbol} unreadable",
+                "symbol": decision.symbol, "score": decision.score}
     ask, bid = snap["ask"], snap["bid"]
     direction = decision.direction or "buy"
     entry_rate = ask if direction == "buy" else bid
+    # Decision context for the poll log: the quote pair actually used, the
+    # measured spread and the candidate score travel with every outcome so the
+    # weekly review can reprice signals ex-post without guessing.
+    context = {"symbol": decision.symbol, "score": decision.score,
+               "quote_ask": ask, "quote_bid": bid, "spread": round(ask - bid, 6)}
     # v2a cost filter: the spread is capped relative to the stop distance.
     if not rules.spread_ok(ask, bid, entry_rate, decision.stop_rate, config):
         spread = ask - bid
         dist = abs(entry_rate - decision.stop_rate)
         return {"action": "skip",
                 "reason": (f"guardrail: {decision.symbol} spread {spread:.5f} above "
-                           f"{config.max_spread_of_stop:.0%} of the stop distance {dist:.5f}")}
+                           f"{config.max_spread_of_stop:.0%} of the stop distance {dist:.5f}"),
+                **context}
     sizing, reason = rules.size_trade(state["balance"], entry_rate, decision.stop_rate, config)
     if sizing is None:
-        return {"action": "skip", "reason": f"guardrail: {reason}"}
+        # Name the instrument: a sizing guardrail hit is diagnosable per symbol.
+        return {"action": "skip", "reason": f"guardrail: {decision.symbol} {reason}",
+                **context}
     order_spec = rules.build_order_spec(
         decision.instrument_id or 0, direction, entry_rate, sizing,
         decision.stop_rate, decision.tp_rate, config,
@@ -181,6 +191,7 @@ async def evaluate(
         "order_spec": order_spec,
         # known ids: the post-order failsafe must only match NEW positions
         "known_position_ids": [p["id"] for p in state.get("positions") or []],
+        **context,
     }
 
 

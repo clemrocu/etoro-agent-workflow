@@ -30,6 +30,14 @@ class PollResult(BaseModel):
     minute_of_day: int
     decision: str
     events: list[str] = []
+    # Decision context (2026-12-03): the candidate's symbol, score and the
+    # quote pair actually used, logged for every outcome so the weekly review
+    # can reprice signals ex-post. None when no candidate existed.
+    symbol: str | None = None
+    score: float | None = None
+    quote_ask: float | None = None
+    quote_bid: float | None = None
+    spread: float | None = None
 
 
 @workflows.workflow.define(
@@ -100,4 +108,9 @@ class SessionPoll:
                 if decision["action"] == "open" else decision.get("reason", "skip")
             ),
             events=events,
+            symbol=decision.get("symbol"),
+            score=decision.get("score"),
+            quote_ask=decision.get("quote_ask"),
+            quote_bid=decision.get("quote_bid"),
+            spread=decision.get("spread"),
         )

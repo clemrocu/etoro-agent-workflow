@@ -23,6 +23,7 @@ class Decision(BaseModel):
     stop_rate: float | None = None
     tp_rate: float | None = None
     symbol: str | None = None
+    score: float | None = None
     reason: str = "no pullback candidate"
 
 
@@ -43,7 +44,8 @@ def decide(markets: dict[int, dict], state: dict, config: SessionConfig) -> Deci
     # cost/spread filter itself lives in evaluate (guardrail). Here the
     # strategy just never proposes an instrument it already holds.
     if best["instrument_id"] in held:
-        return Decision(action="skip", reason=f"{symbol} already held")
+        return Decision(action="skip", reason=f"{symbol} already held",
+                        symbol=symbol, score=best["score"])
     return Decision(
         action="open",
         instrument_id=best["instrument_id"],
@@ -52,5 +54,6 @@ def decide(markets: dict[int, dict], state: dict, config: SessionConfig) -> Deci
         stop_rate=best["stop"],
         tp_rate=best["tp"],
         symbol=symbol,
+        score=best["score"],
         reason=best["reason"],
     )
