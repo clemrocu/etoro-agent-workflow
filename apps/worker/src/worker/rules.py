@@ -110,7 +110,10 @@ def size_trade(
     risk_usd = balance * config.risk_per_trade
     units = math.floor(risk_usd / dist)
     if units <= 0:
-        return None, "balance/risk too low for one unit"
+        # v2a.1 observability: carry the measurement so a blocked candidate
+        # (GER40-class wide-stop blocks) is priced in the weekly review.
+        return None, (f"balance/risk too low for one unit: one unit risks "
+                      f"{dist:.2f} USD vs the {risk_usd:.2f} USD budget")
     exposure = units * entry_rate
     if exposure < config.min_exposure_usd:
         return None, f"exposure {exposure:.0f} USD below the {config.min_exposure_usd:.0f} USD minimum"

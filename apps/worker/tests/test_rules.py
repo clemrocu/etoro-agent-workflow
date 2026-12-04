@@ -156,6 +156,13 @@ def _():
     # zero stop distance
     sizing3, reason3 = rules.size_trade(10000.0, 1.1050, 1.1050, cfg)
     assert sizing3 is None and "stop distance" in reason3
+    # v2a.1: a stop wider than the whole risk budget (GER40-class block) must
+    # name the measurement: one unit risks more than the per-trade budget.
+    sizing4, reason4 = rules.size_trade(10000.0, 23000.0, 22900.0, cfg)
+    assert sizing4 is None, "dist 100 > budget 50: no unit fits"
+    assert "balance/risk too low for one unit" in reason4
+    assert "one unit risks 100.00 USD" in reason4
+    assert "50.00 USD budget" in reason4
 
 
 @check("build_order_spec: structural SL, net 2% cap, eToro layout")

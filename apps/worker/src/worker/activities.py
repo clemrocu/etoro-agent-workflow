@@ -143,27 +143,41 @@ async def evaluate(
     config: SessionConfig, state: dict[str, Any], markets: dict[int, dict[str, Any]], now_ctx: dict[str, Any]
 ) -> dict[str, Any]:
     """Strategy decision under the guardrails: {action: open|skip, reason, order_spec?}."""
+    # v2a.1 scan observability: universe-level H1 read health (how many
+    # instruments returned candles, and the smallest bar count seen). The
+    # 2026-12-03 candles-bug class (truncated/empty reads) shows up here as
+    # h1_ok below the universe size or h1_bars_min far below CANDLES_H1.
+    scan = {
+        "h1_ok": sum(1 for s in markets.values() if s.get("h1")),
+        "h1_bars_min": min((len(s.get("h1") or []) for s in markets.values()),
+                           default=None),
+    }
     blocked = rules.entry_blocked_reason(state, now_ctx, config)
     if blocked:
-        return {"action": "skip", "reason": f"guardrail: {blocked}"}
+        return {"action": "skip", "reason": f"guardrail: {blocked}", **scan}
     if not markets:
-        return {"action": "skip", "reason": "guardrail: markets unreadable"}
+        return {"action": "skip", "reason": "guardrail: markets unreadable", **scan}
     decision = strategy.decide(markets, state, config)
     if decision.action == "skip":
         return {"action": "skip", "reason": decision.reason,
-                "symbol": decision.symbol, "score": decision.score}
+                "symbol": decision.symbol, "score": decision.score, **scan}
     snap = markets.get(decision.instrument_id) or {}
     if snap.get("read_error"):
         return {"action": "skip", "reason": f"guardrail: market of {decision.symbol} unreadable",
-                "symbol": decision.symbol, "score": decision.score}
+                "symbol": decision.symbol, "score": decision.score, **scan}
     ask, bid = snap["ask"], snap["bid"]
     direction = decision.direction or "buy"
     entry_rate = ask if direction == "buy" else bid
     # Decision context for the poll log: the quote pair actually used, the
     # measured spread and the candidate score travel with every outcome so the
     # weekly review can reprice signals ex-post without guessing.
-    context = {"symbol": decision.symbol, "score": decision.score,
-               "quote_ask": ask, "quote_bid": bid, "spread": round(ask - bid, 6)}
+    context = {**scan, "symbol": decision.symbol, "score": decision.score,
+               "quote_ask": ask, "quote_bid": bid, "spread": round(ask - bid, 6),
+               # v2a.1: the computed entry (last CLOSED M15 close) that sized
+               # the TP/SL structure, plus the bar counts behind the signal.
+               "entry_close": decision.entry_rate,
+               "h1_bars": len(snap.get("h1") or []),
+               "m15_bars": len(snap.get("m15") or [])}
     # v2a cost filter: the spread is capped relative to the stop distance.
     if not rules.spread_ok(ask, bid, entry_rate, decision.stop_rate, config):
         spread = ask - bid

@@ -38,6 +38,15 @@ class PollResult(BaseModel):
     quote_ask: float | None = None
     quote_bid: float | None = None
     spread: float | None = None
+    # v2a.1 observability (2026-12-04): the computed entry (last closed M15
+    # close, the basis of the TP/SL structure), the candidate's H1/M15 bar
+    # counts, and universe-level H1 read health (h1_ok / h1_bars_min), so the
+    # weekly review can diagnose candles-read and sizing-block classes.
+    entry_close: float | None = None
+    h1_bars: int | None = None
+    m15_bars: int | None = None
+    h1_ok: int | None = None
+    h1_bars_min: int | None = None
 
 
 @workflows.workflow.define(
@@ -113,4 +122,9 @@ class SessionPoll:
             quote_ask=decision.get("quote_ask"),
             quote_bid=decision.get("quote_bid"),
             spread=decision.get("spread"),
+            entry_close=decision.get("entry_close"),
+            h1_bars=decision.get("h1_bars"),
+            m15_bars=decision.get("m15_bars"),
+            h1_ok=decision.get("h1_ok"),
+            h1_bars_min=decision.get("h1_bars_min"),
         )
