@@ -9,7 +9,8 @@ credential's length and SHA-256 (NEVER the value), and an activity makes
 one read-only eToro call (pnl) to report the HTTP status. The untouched
 ntfy_topic binding acts as the control group: it proves whether deployment
 secret injection delivers real values at all. No order is ever sent; run it
-manually only.
+manually only. Revision marker 2026-12-11b: force a fresh worker start to
+re-resolve the latest secret version after a rotation.
 """
 
 from datetime import timedelta
