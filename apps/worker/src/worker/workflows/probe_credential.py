@@ -4,10 +4,12 @@ Read-only diagnostic added while chasing the 2026-12-11 401 incident: the
 session poll gets 401 on every eToro route with the freshly rotated token #8,
 so the question is whether the secret value the worker holds is corrupted
 (bad paste, stray newline, truncation) or whether eToro rejects the token
-itself. The probe answers both at once: the workflow body reports the
+itself. The probe answers both at once: the workflow body reports each bound
 credential's length and SHA-256 (NEVER the value), and an activity makes
-one read-only eToro call (pnl) to report the HTTP status. No order is ever
-sent; run it manually only.
+one read-only eToro call (pnl) to report the HTTP status. The untouched
+ntfy_topic binding acts as the control group: it proves whether deployment
+secret injection delivers real values at all. No order is ever sent; run it
+manually only.
 """
 
 from datetime import timedelta
@@ -28,6 +30,8 @@ class ProbeResult(BaseModel):
     stripped_length: int | None = None
     stripped_sha256: str | None = None
     has_whitespace_padding: bool | None = None
+    ntfy_length: int | None = None
+    ntfy_sha256: str | None = None
     etoro_status: int | None = None
     etoro_body: str | None = None
 
@@ -44,8 +48,8 @@ async def probe_etoro_call() -> dict[str, object]:
     name="probe-credential",
     workflow_display_name="eToro agent: credential probe",
     workflow_description=(
-        "Read-only diagnostic: length and SHA-256 of the eToro credential this "
-        "worker holds (never the value itself) and the HTTP status of one "
+        "Read-only diagnostic: length and SHA-256 of the credentials this "
+        "worker holds (never the values themselves) and the HTTP status of one "
         "read-only eToro call. No order is ever sent. Run manually only."
     ),
 )
@@ -63,6 +67,10 @@ class ProbeCredential:
             out.stripped_length = len(stripped)
             out.stripped_sha256 = hashlib.sha256(stripped.encode()).hexdigest()
             out.has_whitespace_padding = len(raw) != len(stripped)
+        topic = etoro_env.ntfy_topic or ""
+        if topic:
+            out.ntfy_length = len(topic)
+            out.ntfy_sha256 = hashlib.sha256(topic.encode()).hexdigest()
         res = await probe_etoro_call()
         out.etoro_status = int(res["status"])
         body = res.get("body")
