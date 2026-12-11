@@ -4,10 +4,13 @@ Read-only diagnostic added while chasing the 2026-12-11 401 incident: the
 session poll gets 401 on every eToro route with the freshly rotated token #8,
 so the question is whether the secret value the worker holds is corrupted
 (bad paste, stray newline, truncation) or whether eToro rejects the token
-itself. The probe answers both at once: it reports the credential's length
-and SHA-256 (NEVER the value) plus the HTTP status and body snippet of one
-read-only eToro call (pnl). No order is ever sent; run it manually only.
+itself. The probe answers both at once: the workflow body reports the
+credential's length and SHA-256 (NEVER the value), and an activity makes
+one read-only eToro call (pnl) to report the HTTP status. No order is ever
+sent; run it manually only.
 """
+
+from datetime import timedelta
 
 from mistralai import workflows
 from mistralai.workflows import workflow
@@ -27,6 +30,14 @@ class ProbeResult(BaseModel):
     has_whitespace_padding: bool | None = None
     etoro_status: int | None = None
     etoro_body: str | None = None
+
+
+@workflows.activity(start_to_close_timeout=timedelta(seconds=30))
+async def probe_etoro_call() -> dict[str, object]:
+    """One read-only eToro call (pnl) with the credential this worker holds."""
+    client = EtoroClient()
+    status, data = await client.call("GET", routes(etoro_env.etoro_account)["pnl"])
+    return {"status": status, "body": str(data)[:200] if data is not None else None}
 
 
 @workflows.workflow.define(
@@ -52,9 +63,8 @@ class ProbeCredential:
             out.stripped_length = len(stripped)
             out.stripped_sha256 = hashlib.sha256(stripped.encode()).hexdigest()
             out.has_whitespace_padding = len(raw) != len(stripped)
-        client = EtoroClient()
-        status, data = await client.call("GET", routes(etoro_env.etoro_account)["pnl"])
-        out.etoro_status = status
-        if data is not None:
-            out.etoro_body = str(data)[:200]
+        res = await probe_etoro_call()
+        out.etoro_status = int(res["status"])
+        body = res.get("body")
+        out.etoro_body = str(body) if body is not None else None
         return out
