@@ -48,6 +48,64 @@ def paused_after_losses(now_ctx: dict, last_close: str | None, config: SessionCo
     return now < last + timedelta(minutes=config.pause_after_losses_min)
 
 
+def asian_session_block(now_ctx: dict, config: SessionConfig) -> bool:
+    """v2b: True inside the Asian-session entry block (Paris clock).
+
+    w2 review (2026-12-11): 0/6 setups won in Asia with extreme MAE, so no NEW
+    entry is taken there. Existing positions keep being managed (exits run).
+    """
+    if config.force_window:
+        return False
+    return config.asian_block_start_min <= now_ctx["minute_of_day"] < config.asian_block_end_min
+
+
+# v2b: currencies whose High-impact releases black out an instrument.
+# FX pairs map to both legs; USD maps to metals, energy and every index
+# (risk-global transmission, knowledge calendrier-eco); European/Asian
+# indices also map their home currency.
+INSTRUMENT_CURRENCIES: dict[int, tuple[str, ...]] = {
+    1: ("EUR", "USD"), 2: ("GBP", "USD"), 3: ("NZD", "USD"),
+    4: ("USD", "CAD"), 5: ("USD", "JPY"), 7: ("AUD", "USD"),
+    17: ("USD",), 18: ("USD",), 19: ("USD",),
+    27: ("USD",), 28: ("USD",), 29: ("USD",),
+    30: ("GBP", "USD"), 31: ("EUR", "USD"), 32: ("EUR", "USD"),
+    33: ("AUD", "USD"), 36: ("JPY", "USD"),
+}
+
+
+def econ_blackout_reason(
+    instrument_id: int, events: list[dict] | None, now_utc_iso: str, config: SessionConfig,
+) -> str | None:
+    """Why a High-impact release blocks this instrument right now, or None.
+
+    v2b rule: no entry when now sits in [event - before; event + after] of a
+    High event on one of the instrument's mapped currencies, i.e. when the
+    event time falls in [now - after; now + before].
+    `events`: [{"currency", "title", "time_utc"}] (UTC ISO).
+    An empty/None calendar never blocks (fail-open, logged upstream).
+    """
+    currencies = INSTRUMENT_CURRENCIES.get(instrument_id)
+    if not currencies or not events:
+        return None
+    from datetime import datetime, timedelta
+
+    now = datetime.fromisoformat(now_utc_iso.replace("Z", "+00:00"))
+    before = timedelta(minutes=config.econ_blackout_before_min)
+    after = timedelta(minutes=config.econ_blackout_after_min)
+    for ev in events:
+        if ev.get("currency") not in currencies:
+            continue
+        try:
+            t = datetime.fromisoformat(str(ev.get("time_utc")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if (now - after) <= t <= (now + before):
+            return (f"econ blackout: {ev.get('title')} ({ev.get('currency')}) "
+                    f"at {t.strftime('%H:%M')} UTC inside "
+                    f"[-{config.econ_blackout_before_min}; +{config.econ_blackout_after_min}] min")
+    return None
+
+
 def entry_blocked_reason(state: dict, now_ctx: dict, config: SessionConfig) -> str | None:
     """Why no new entry is allowed right now, or None when it is."""
     if state.get("read_error"):
@@ -61,6 +119,8 @@ def entry_blocked_reason(state: dict, now_ctx: dict, config: SessionConfig) -> s
         return f"max {config.max_open_positions} open positions reached"
     if not in_trading_window(now_ctx, config):
         return "outside the session window"
+    if asian_session_block(now_ctx, config):
+        return "asian session entry block"
     streak = state.get("consec_losses", 0)
     if streak >= config.max_consec_losses and paused_after_losses(
         now_ctx, state.get("last_close"), config
@@ -103,15 +163,22 @@ def time_exit_positions(positions: list[dict], now_ctx: dict, config: SessionCon
 def size_trade(
     balance: float, entry_rate: float, stop_rate: float, config: SessionConfig
 ) -> tuple[dict | None, str | None]:
-    """(order sizing | None, reason | None): risk-based units under the exposure rule."""
+    """(order sizing | None, reason | None): risk-based units under the exposure rule.
+
+    v2b fractional sizing: units = floor(budget / stop distance, 2 decimals),
+    so a wide-stop index candidate no longer rounds to zero (the w2 review
+    measured 20/20 NSDQ100 and 17 GER40 candidates lost to that floor).
+    The rounded units never exceed the risk budget (floor, never round up).
+    """
     dist = abs(entry_rate - stop_rate)
     if dist <= 0:
         return None, "non-positive stop distance"
     risk_usd = balance * config.risk_per_trade
-    units = math.floor(risk_usd / dist)
-    if units <= 0:
+    units = math.floor(risk_usd / dist * 100) / 100
+    if units < 0.01:
         # v2a.1 observability: carry the measurement so a blocked candidate
-        # (GER40-class wide-stop blocks) is priced in the weekly review.
+        # (a stop so wide even 0.01 unit busts the budget) is priced in the
+        # weekly review.
         return None, (f"balance/risk too low for one unit: one unit risks "
                       f"{dist:.2f} USD vs the {risk_usd:.2f} USD budget")
     exposure = units * entry_rate

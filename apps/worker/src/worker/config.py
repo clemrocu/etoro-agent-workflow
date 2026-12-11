@@ -1,10 +1,14 @@
 """Swing session configuration: every parameter is explicit and overridable.
 
 v2 defaults implement the swing pullback strategy guardrails (verified universe,
-all sessions Europe/US/Asia). Project guardrails stay in force: daily stop -1 %,
-risk 0.5 % per trade, halts on failure. Defaults per validated UI choices of
-2026-11-23: real agent portfolio VibeBot1 (virtual balance 10 000 USD, mirrored
-at 5 % into the caller's account / mirrorId 11759623), token in ETORO_TOKEN.
+all sessions Europe/US/Asia). Project guardrails stay in force, and the v2b
+set (2026-12-11, after the w2 dry-run review) relaxes the day caps that
+censored winning setups, blocks new Asia-session entries, adds a High-impact
+economic blackout, sizes fractionally (indices unlockable) and plans a partial
+exit at +1 R. dry_run stays ON by default: no order is ever sent until
+dry_run=false. Defaults per validated UI choices of 2026-11-23: real agent
+portfolio VibeBot1 (virtual balance 10 000 USD, mirrored at 5 % into the
+caller's account / mirrorId 11759623), token in ETORO_TOKEN.
 """
 
 from pydantic import BaseModel, Field
@@ -54,17 +58,29 @@ class SessionConfig(BaseModel):
     weekend_flat: bool = True
     friday_flat_min: int = 21 * 60 + 45     # 21:45 Paris Friday: close everything
 
+    # v2b (2026-12-11, w2 review): no NEW entries in the Asian session
+    # (0/6 setups won in w2, extreme MAE; existing positions stay managed).
+    asian_block_start_min: int = 1 * 60     # 01:00 Paris
+    asian_block_end_min: int = 8 * 60        # 08:00 Paris (Europe open)
+
+    # v2b: no entry within [-before; +after] minutes of a High-impact
+    # economic release touching one of the instrument's mapped currencies.
+    econ_blackout_before_min: int = 60
+    econ_blackout_after_min: int = 30
+
     # day guardrails
     max_open_positions: int = 3
     max_positions_per_instrument: int = 1
-    max_trades_per_day: int = 4
-    daily_stop_pct: float = -0.01
+    max_trades_per_day: int = 6            # v2b: 4 -> 6 (the cap censored 20 setups incl. winners)
+    daily_stop_pct: float = -0.015         # v2b: -1 % -> -1.5 % (3 losses at 0.5 % risk)
     max_consec_losses: int = 3
     pause_after_losses_min: int = 240       # swing: 4h cooldown after a streak
 
     # per-trade risk (agent virtual balance 10 000 USD)
     risk_per_trade: float = 0.005
-    tp_r_multiple: float = 2.0             # take profit at 2x the stop distance
+    tp_r_multiple: float = 1.5             # v2b: residual take profit at 1.5x the stop distance
+    partial_exit_r: float = 1.0            # v2b: plan: close this fraction at +1 R...
+    partial_exit_fraction: float = 0.5      # ...then move the residual SL to breakeven
     broker_sl_pct: float = 0.02             # net broker SL 2 % (swing distances)
     max_holding_hours: int = 96              # time exit: no position older than 4 days
     margin_cap_ratio: float = 0.34

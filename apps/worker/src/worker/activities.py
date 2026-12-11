@@ -136,11 +136,54 @@ async def read_markets(config: SessionConfig) -> dict[int, dict[str, Any]]:
 
 
 # ------------------------------------------------------------------
+# econ calendar (v2b blackout source)
+# ------------------------------------------------------------------
+FF_CALENDAR_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+FF_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+
+
+@workflows.activity(start_to_close_timeout=TIMEOUT)
+async def read_econ_events() -> list[dict[str, Any]] | None:
+    """High-impact releases of the running week, or None when unavailable.
+
+    v2b blackout source: the public ForexFactory JSON feed, one call per poll
+    (no eToro quota). Failure returns None: the blackout check then fails OPEN
+    (logged upstream) so calendar downtime never stops the collection.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
+            res = await client.get(
+                FF_CALENDAR_URL,
+                headers={"User-Agent": FF_USER_AGENT, "Accept": "application/json"},
+            )
+        if res.status_code != 200:
+            return None
+        events = res.json()
+    except (httpx.HTTPError, ValueError):
+        return None
+    out: list[dict[str, Any]] = []
+    for e in events or []:
+        if (e.get("impact") or "") != "High":
+            continue
+        try:
+            t = datetime.fromisoformat(str(e["date"]))
+        except (KeyError, ValueError):
+            continue
+        out.append({
+            "currency": e.get("country"),
+            "title": e.get("title"),
+            "time_utc": t.astimezone(timezone.utc).isoformat(),
+        })
+    return out
+
+
+# ------------------------------------------------------------------
 # decision (strategy + guardrails)
 # ------------------------------------------------------------------
 @workflows.activity(start_to_close_timeout=TIMEOUT)
 async def evaluate(
-    config: SessionConfig, state: dict[str, Any], markets: dict[int, dict[str, Any]], now_ctx: dict[str, Any]
+    config: SessionConfig, state: dict[str, Any], markets: dict[int, dict[str, Any]],
+    now_ctx: dict[str, Any], econ_events: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Strategy decision under the guardrails: {action: open|skip, reason, order_spec?}."""
     # v2a.1 scan observability: universe-level H1 read health (how many
@@ -167,7 +210,10 @@ async def evaluate(
                 "symbol": decision.symbol, "score": decision.score, **scan}
     ask, bid = snap["ask"], snap["bid"]
     direction = decision.direction or "buy"
-    entry_rate = ask if direction == "buy" else bid
+    # v2b entry basis: the computed M15 close that sized the TP/SL structure,
+    # not the live quote (w2 measured 0.03-2.2 price gaps between the two; the
+    # live quote stays logged as context). The market order anchors there.
+    entry_rate = decision.entry_rate or (ask if direction == "buy" else bid)
     # Decision context for the poll log: the quote pair actually used, the
     # measured spread and the candidate score travel with every outcome so the
     # weekly review can reprice signals ex-post without guessing.
@@ -191,10 +237,27 @@ async def evaluate(
         # Name the instrument: a sizing guardrail hit is diagnosable per symbol.
         return {"action": "skip", "reason": f"guardrail: {decision.symbol} {reason}",
                 **context}
+    # v2b econ blackout: no entry within [-before; +after] of a High release
+    # on one of the instrument's mapped currencies (fail-open when unreadable).
+    blackout = rules.econ_blackout_reason(
+        decision.instrument_id, econ_events, now_ctx.get("utc_iso") or now_ctx["iso"], config,
+    )
+    if blackout:
+        return {"action": "skip", "reason": f"guardrail: {decision.symbol} {blackout}",
+                **context}
     order_spec = rules.build_order_spec(
         decision.instrument_id or 0, direction, entry_rate, sizing,
         decision.stop_rate, decision.tp_rate, config,
     )
+    # v2b partial-exit plan (dry-run: logged for the weekly review; real
+    # execution of the split is a v2c concern, the TP attached is the residual).
+    dist = abs(entry_rate - (decision.stop_rate or entry_rate))
+    partial_price = entry_rate + (dist if direction == "buy" else -dist) * config.partial_exit_r
+    partial_exit = {
+        "r": config.partial_exit_r,
+        "fraction": config.partial_exit_fraction,
+        "price": round(partial_price, 6),
+    }
     return {
         "action": "open",
         "instrument_id": decision.instrument_id,
@@ -203,6 +266,7 @@ async def evaluate(
         "entry_rate": entry_rate,
         "sizing": sizing,
         "order_spec": order_spec,
+        "partial_exit": partial_exit,
         # known ids: the post-order failsafe must only match NEW positions
         "known_position_ids": [p["id"] for p in state.get("positions") or []],
         **context,

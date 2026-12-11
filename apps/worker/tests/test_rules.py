@@ -54,13 +54,14 @@ def _():
     assert not rules.weekend_flat_due(now_ctx(22 * 60, weekday=1), cfg)
 
 
-@check("daily stop hits at -1% of the day's start balance")
+@check("daily stop hits at -1.5% of the day's start balance (v2b)")
 def _():
     cfg = SessionConfig()
-    state = {"balance": 9900.0, "today_net_pnl": -120.0}
-    assert rules.day_stop_hit(state, cfg)  # start 10020 -> stop at -100.20
-    state2 = {"balance": 9900.0, "today_net_pnl": -50.0}
-    assert not rules.day_stop_hit(state2, cfg)
+    assert cfg.daily_stop_pct == -0.015
+    state = {"balance": 9900.0, "today_net_pnl": -200.0}
+    assert rules.day_stop_hit(state, cfg)  # start 10100 -> stop at -151.50
+    state2 = {"balance": 9900.0, "today_net_pnl": -120.0}
+    assert not rules.day_stop_hit(state2, cfg)  # -120 > -151.50: keep trading
     assert not rules.day_stop_hit({"balance": None, "today_net_pnl": -50.0}, cfg)
 
 
@@ -85,8 +86,8 @@ def _():
         {**ok_state, "read_error": "x"}, now_ctx(15 * 60), cfg)
     assert "daily stop" in rules.entry_blocked_reason(
         {**ok_state, "today_net_pnl": -200.0}, now_ctx(15 * 60), cfg)
-    assert "max 4 trades/day" in rules.entry_blocked_reason(
-        {**ok_state, "today_trades": 4}, now_ctx(15 * 60), cfg)
+    assert "max 6 trades/day" in rules.entry_blocked_reason(
+        {**ok_state, "today_trades": 6}, now_ctx(15 * 60), cfg)
     assert "open positions" in rules.entry_blocked_reason(
         {**ok_state, "positions": [{"id": 1}, {"id": 2}, {"id": 3}]},
         now_ctx(15 * 60), cfg)
@@ -94,6 +95,44 @@ def _():
     streak = {**ok_state, "consec_losses": 3,
               "last_close": "2026-11-23T14:30:00+01:00"}
     assert "cooldown" in rules.entry_blocked_reason(streak, now_ctx(15 * 60), cfg)
+
+
+@check("v2b asian session entry block: 01:00-08:00 Paris, exits unaffected")
+def _():
+    cfg = SessionConfig()
+    ok_state = {"balance": 10000.0, "positions": [], "today_trades": 0,
+                "today_net_pnl": 0.0, "consec_losses": 0}
+    # Inside the window but inside the Asian block (03:17 Paris)
+    assert "asian session entry block" in rules.entry_blocked_reason(
+        ok_state, now_ctx(3 * 60 + 17), cfg)
+    assert rules.asian_session_block(now_ctx(1 * 60), cfg)       # 01:00 edge in
+    assert not rules.asian_session_block(now_ctx(8 * 60), cfg)   # 08:00 edge out
+    assert not rules.asian_session_block(now_ctx(15 * 60), cfg)   # Europe ok
+    # force_window (test mode) disables the block like every clock rule
+    assert not rules.asian_session_block(now_ctx(3 * 60), SessionConfig(force_window=True))
+
+
+@check("v2b econ blackout: High release on a mapped currency, [-60; +30] min")
+def _():
+    cfg = SessionConfig()
+    fomc = [{"currency": "USD", "title": "Federal Funds Rate",
+             "time_utc": "2026-12-09T19:00:00+00:00"}]
+    # 30 min BEFORE the release: inside [-60; +30]: blocked
+    r = rules.econ_blackout_reason(27, fomc, "2026-12-09T18:30:00Z", cfg)
+    assert r and "econ blackout" in r and "Federal Funds Rate" in r
+    # 5 min AFTER the release: still blocked (whipsaw window)
+    assert rules.econ_blackout_reason(27, fomc, "2026-12-09T19:05:00Z", cfg)
+    # 31 min after: free again
+    assert not rules.econ_blackout_reason(27, fomc, "2026-12-09T19:31:00Z", cfg)
+    # 61 min before: free
+    assert not rules.econ_blackout_reason(27, fomc, "2026-12-09T17:59:00Z", cfg)
+    # EURUSD also maps USD; a GBP event touches UK100 but not FRA40
+    gbp = [{"currency": "GBP", "title": "GDP m/m", "time_utc": "2026-12-11T08:00:00+00:00"}]
+    assert rules.econ_blackout_reason(30, gbp, "2026-12-11T07:45:00Z", cfg)
+    assert not rules.econ_blackout_reason(31, gbp, "2026-12-11T07:45:00Z", cfg)
+    # fail-open: unreadable or empty calendar never blocks
+    assert not rules.econ_blackout_reason(27, None, "2026-12-09T19:00:00Z", cfg)
+    assert not rules.econ_blackout_reason(27, [], "2026-12-09T19:00:00Z", cfg)
 
 
 @check("one position per instrument")
@@ -141,28 +180,36 @@ def _():
     assert [p["id"] for p in out] == [1]
 
 
-@check("sizing: risk 0.5% -> units, min exposure, margin cap")
+@check("v2b fractional sizing: wide-stop indices no longer round to zero")
 def _():
     cfg = SessionConfig()
-    # balance 10000, risk 50 USD, stop distance 0.0150 -> 3333 units @ 1.1050
+    # balance 10000, risk 50 USD, stop distance 0.0150 -> 3333.33 fractional units
     sizing, reason = rules.size_trade(10000.0, 1.1050, 1.0900, cfg)
     assert sizing is not None, reason
-    assert sizing["units"] == 3333
+    assert sizing["units"] == 3333.33
     assert sizing["leverage"] in cfg.allowed_leverages
     assert sizing["amount_usd"] * sizing["leverage"] >= 10000.0 * 0.25  # exposure sane
-    # stop so close that risk-based units explode the margin even at max leverage
-    sizing2, reason2 = rules.size_trade(10000.0, 1.1050, 1.1045, cfg)
-    assert sizing2 is None and "margin" in reason2
+    # GER40-class block of w2 (dist 100 > budget 50) now sizes fractionally
+    s_ger, r_ger = rules.size_trade(10000.0, 23000.0, 22900.0, cfg)
+    assert s_ger is not None, r_ger
+    assert s_ger["units"] == 0.5, "budget 50 / dist 100 = 0.5 unit, no more floor-to-zero"
+    # NSDQ100-class deep pullback (dist 342): 0.14 unit
+    s_nsdq, r_nsdq = rules.size_trade(10000.0, 26000.0, 25658.0, cfg)
+    assert s_nsdq is not None, r_nsdq
+    assert s_nsdq["units"] == 0.14
+    # risk never overshoots: floor, not round-up
+    assert s_nsdq["units"] * 342.0 <= 50.0 + 1e-9
+    # a stop so wide even 0.01 unit busts the budget: still blocked, measured
+    sizing4, reason4 = rules.size_trade(10000.0, 23000.0, 17000.0, cfg)
+    assert sizing4 is None, "dist 6000 > budget/0.01: no fractional unit fits"
+    assert "balance/risk too low for one unit" in reason4
+    assert "one unit risks 6000.00 USD" in reason4
     # zero stop distance
     sizing3, reason3 = rules.size_trade(10000.0, 1.1050, 1.1050, cfg)
     assert sizing3 is None and "stop distance" in reason3
-    # v2a.1: a stop wider than the whole risk budget (GER40-class block) must
-    # name the measurement: one unit risks more than the per-trade budget.
-    sizing4, reason4 = rules.size_trade(10000.0, 23000.0, 22900.0, cfg)
-    assert sizing4 is None, "dist 100 > budget 50: no unit fits"
-    assert "balance/risk too low for one unit" in reason4
-    assert "one unit risks 100.00 USD" in reason4
-    assert "50.00 USD budget" in reason4
+    # stop so close that units explode the margin even at max leverage
+    sizing2, reason2 = rules.size_trade(10000.0, 1.1050, 1.1045, cfg)
+    assert sizing2 is None and "margin" in reason2
 
 
 @check("build_order_spec: structural SL, net 2% cap, eToro layout")
@@ -193,6 +240,12 @@ def _():
     assert cfg.friday_flat_min < cfg.window_end_min
     assert cfg.max_holding_hours >= 24        # swing: multi-day holds allowed
     assert cfg.daily_stop_pct < 0 and cfg.risk_per_trade <= 0.005
+    # v2b review-actuated knobs (2026-12-11)
+    assert cfg.dry_run is True                 # never moved without Clément's GO
+    assert cfg.max_trades_per_day == 6
+    assert cfg.tp_r_multiple == 1.5
+    assert cfg.partial_exit_r == 1.0 and cfg.partial_exit_fraction == 0.5
+    assert cfg.asian_block_end_min <= 8 * 60  # Asia block ends at Europe open
 
 
 def main() -> int:

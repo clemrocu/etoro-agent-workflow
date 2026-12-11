@@ -20,6 +20,7 @@ with workflow.unsafe.imports_passed_through():
         now_context,
         place_entry,
         read_account_state,
+        read_econ_events,
         read_markets,
     )
     from worker.config import SessionConfig
@@ -66,6 +67,11 @@ class SessionPoll:
         now = await now_context()
         state = await read_account_state(config)
         markets = await read_markets(config)
+        # v2b: High-impact econ events for the blackout filter. Unavailable
+        # calendar fails OPEN (the blackout check is skipped, never blocking).
+        econ_events = await read_econ_events()
+        if econ_events is None:
+            econ_events = []
 
         managed = await manage_positions(config, state, now)
         events = list(managed["events"])
@@ -85,7 +91,7 @@ class SessionPoll:
                 p for p in state.get("positions") or [] if p["id"] not in closed_ids
             ]
 
-        decision = await evaluate(config, state, markets, now)
+        decision = await evaluate(config, state, markets, now, econ_events)
         if decision["action"] == "open":
             if config.dry_run:
                 events.append(
@@ -94,6 +100,13 @@ class SessionPoll:
                     f"SL {decision['order_spec']['StopLossRate']} "
                     f"TP {decision['order_spec']['TakeProfitRate']}"
                 )
+                pe = decision.get("partial_exit")
+                if pe:
+                    events.append(
+                        f"partial-exit plan: {decision['symbol']} "
+                        f"{int(pe['fraction'] * 100)}% @ +{pe['r']:.1f}R ({pe['price']:.5f}), "
+                        f"residual SL to breakeven after trigger"
+                    )
                 status = "dry-run"
             elif managed["halted"]:
                 events.append("entry skipped: session halted by the exit pass")
