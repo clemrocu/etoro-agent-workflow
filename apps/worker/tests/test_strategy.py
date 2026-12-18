@@ -99,6 +99,17 @@ def _():
     assert d.score is None
 
 
+@check("blocked-candidate context: the pre-strategy guardrail sees the candidate")
+def _():
+    ctx = strategy.blocked_candidate_context(
+        signal_market(1, "up"), {"balance": 10000.0, "positions": []}, SessionConfig())
+    assert ctx["symbol"] == "EURUSD", ctx
+    assert ctx["score"] is not None and ctx["score"] > 0, ctx
+    empty = strategy.blocked_candidate_context(
+        {}, {"balance": 10000.0, "positions": []}, SessionConfig())
+    assert empty == {"symbol": None, "score": None}, empty
+
+
 def main() -> int:
     failed = 0
     for name, fn in CHECKS:

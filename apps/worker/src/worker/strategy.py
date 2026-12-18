@@ -27,6 +27,22 @@ class Decision(BaseModel):
     reason: str = "no pullback candidate"
 
 
+def blocked_candidate_context(
+    markets: dict[int, dict], state: dict, config: SessionConfig
+) -> dict:
+    """v2a.2 observability: symbol/score of the best candidate, for guardrails
+    that fire BEFORE the strategy (the Asian-session entry block).
+
+    The 2026-12-16 mid-point found the block short-circuits evaluate() before
+    strategy.decide runs, so the censored candidate stayed invisible (symbol
+    and score null) and the weekly review could not price what the block
+    costs. Pure context helper: same Decision contract, no side effects, the
+    guardrail decision itself is unchanged.
+    """
+    decision = decide(markets, state, config)
+    return {"symbol": decision.symbol, "score": decision.score}
+
+
 def decide(markets: dict[int, dict], state: dict, config: SessionConfig) -> Decision:
     """Best single candidate across the universe, or skip.
 

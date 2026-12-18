@@ -197,7 +197,14 @@ async def evaluate(
     }
     blocked = rules.entry_blocked_reason(state, now_ctx, config)
     if blocked:
-        return {"action": "skip", "reason": f"guardrail: {blocked}", **scan}
+        result = {"action": "skip", "reason": f"guardrail: {blocked}", **scan}
+        # v2a.2 observability: the Asian block fires before the strategy, so
+        # the censored candidate (symbol + score, like the sizing skip since
+        # v2a.1) would stay invisible to the weekly review. Evaluate anyway
+        # to log what the block costs; the decision itself is unchanged.
+        if blocked == "asian session entry block" and markets:
+            result.update(strategy.blocked_candidate_context(markets, state, config))
+        return result
     if not markets:
         return {"action": "skip", "reason": "guardrail: markets unreadable", **scan}
     decision = strategy.decide(markets, state, config)
