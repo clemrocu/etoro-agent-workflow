@@ -5,8 +5,8 @@ all sessions Europe/US/Asia). Project guardrails stay in force, and the v2b
 set (2026-12-11, after the w2 dry-run review) relaxes the day caps that
 censored winning setups, blocks new Asia-session entries, adds a High-impact
 economic blackout, sizes fractionally (indices unlockable) and plans a partial
-exit at +1 R. dry_run stays ON by default: no order is ever sent until
-dry_run=false. Defaults per validated UI choices of 2026-11-23: real agent
+exit at +1 R. dry_run was ON for the whole dry-run validation (w1-w3);
+w4 (2026-12-28) flips it OFF by Clement's explicit GO reel technique decision. Defaults per validated UI choices of 2026-11-23: real agent
 portfolio VibeBot1 (virtual balance 10 000 USD, mirrored at 5 % into the
 caller's account / mirrorId 11759623), token in ETORO_TOKEN.
 """
@@ -43,7 +43,7 @@ DEFAULT_INSTRUMENTS: tuple[int, ...] = (
 class SessionConfig(BaseModel):
     # identity
     session_name: str = "etoro-agent-swing"
-    dry_run: bool = True            # default ON: no order is ever sent until dry_run=false
+    dry_run: bool = False           # w4 (2026-12-28): GO reel technique (Clement) - live orders, tiny risk
     force_window: bool = False       # test mode: ignore the clock window
 
     # market universe (all sessions: Asia opens ~01:00 Paris, US closes ~22:30)
@@ -77,7 +77,7 @@ class SessionConfig(BaseModel):
     pause_after_losses_min: int = 240       # swing: 4h cooldown after a streak
 
     # per-trade risk (agent virtual balance 10 000 USD)
-    risk_per_trade: float = 0.005
+    risk_per_trade: float = 0.001    # w4 GO reel technique: 0.5 % -> 0.1 % (~10 USD per trade)
     tp_r_multiple: float = 1.5             # v2b: residual take profit at 1.5x the stop distance
     partial_exit_r: float = 1.0            # v2b: plan: close this fraction at +1 R...
     partial_exit_fraction: float = 0.5      # ...then move the residual SL to breakeven
