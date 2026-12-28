@@ -291,6 +291,16 @@ class OrderResult(BaseModel):
     detail: str = ""
 
 
+def _coerce_order_id(value: Any) -> str | None:
+    """eToro returns orderID as an int; OrderResult.order_id is typed str.
+
+    The 2026-12-28 real-session crash: both accepted orders (GER40, NSDQ100)
+    passed on eToro, then place_entry raised a pydantic ValidationError
+    (string_type) and the schedule auto-paused. Coerce at the boundary.
+    """
+    return None if value is None else str(value)
+
+
 @workflows.activity(start_to_close_timeout=TIMEOUT, retry_policy_max_attempts=1)
 async def place_entry(config: SessionConfig, decision: dict[str, Any]) -> OrderResult:
     """Single-attempt activity: owns its idempotent retry with the same x-request-id."""
@@ -319,7 +329,7 @@ async def place_entry(config: SessionConfig, decision: dict[str, Any]) -> OrderR
                                detail=f"opened after HTTP {status}")
         return OrderResult(ok=False, halt_session=True,
                            detail=f"order rejected: HTTP {status} {str(data)[:180]}")
-    order_id = ((data or {}).get("orderForOpen") or {}).get("orderID")
+    order_id = _coerce_order_id(((data or {}).get("orderForOpen") or {}).get("orderID"))
     found = await _detect_new_position(client, set(), deadline=15)
     await _notify_http(
         title="eToro agent: position opened",
@@ -363,7 +373,7 @@ async def close_position(config: SessionConfig, position: dict[str, Any], reason
         await _notify_http(
             title=f"eToro agent: position closed ({reason})",
             message=(f"Position {position['id']} on instrument {position['instrument_id']} "
-                     f"closed by the {reason} guardrail."),
+                      f"closed by the {reason} guardrail."),
             priority="high" if reason == "day-stop" else "default",
             tags="warning" if reason == "day-stop" else "no_entry_sign",
         )
