@@ -213,3 +213,65 @@ def build_order_spec(
         "StopLossRate": round(sl, 6),
         "TakeProfitRate": round(tp_rate, 6),
     }
+
+
+# ------------------------------------------------------------------
+# v2c partial exit (real execution, 2026-12-28)
+# ------------------------------------------------------------------
+def partial_exit_done(position: dict) -> bool:
+    """True when the residual stop already sits at/beyond breakeven.
+
+    The structural stop always opens on the losing side of the entry, so a
+    stop at or beyond the open rate is the stateless marker of a partial exit
+    already executed: no run-to-run state exists to remember it, and the SL
+    move happens BEFORE the partial close so a failed close never retries
+    (a retry could double-close; the reverse order could).
+    """
+    sl = position.get("stop_loss_rate")
+    open_rate = position.get("open_rate")
+    if not sl or open_rate is None:
+        return False
+    try:
+        sl = float(sl)
+    except (TypeError, ValueError):
+        return False
+    if sl <= 0 or open_rate <= 0:
+        return False
+    return sl >= open_rate if position.get("is_buy") else sl <= open_rate
+
+
+def partial_exit_due(position: dict, exit_rate: float, config: SessionConfig) -> bool:
+    """v2c: True when the favorable move reached partial_exit_r * R.
+
+    R is the structural distance |entry - current stop| read from the live
+    position; `exit_rate` is the tradable side (bid for longs, ask for
+    shorts). A stop placeholder (near-zero) makes R huge and never triggers.
+    """
+    if partial_exit_done(position):
+        return False
+    sl = position.get("stop_loss_rate")
+    open_rate = position.get("open_rate")
+    if not sl or open_rate is None or exit_rate is None:
+        return False
+    try:
+        r = abs(float(open_rate) - float(sl))
+    except (TypeError, ValueError):
+        return False
+    if r <= 0:
+        return False
+    move = (exit_rate - open_rate) if position.get("is_buy") else (open_rate - exit_rate)
+    return move >= config.partial_exit_r * r
+
+
+def partial_exit_units(position: dict, config: SessionConfig) -> float:
+    """Units to deduct in the partial close (0 when too small to split)."""
+    try:
+        units = float(position.get("units") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if units <= 0:
+        return 0.0
+    ded = round(units * config.partial_exit_fraction, 6)
+    if ded <= 0 or ded >= units:
+        return 0.0
+    return ded

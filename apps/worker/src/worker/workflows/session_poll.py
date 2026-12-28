@@ -16,6 +16,7 @@ from pydantic import BaseModel
 with workflow.unsafe.imports_passed_through():
     from worker.activities import (
         evaluate,
+        manage_partial_exits,
         manage_positions,
         now_context,
         place_entry,
@@ -90,6 +91,11 @@ class SessionPoll:
             state["positions"] = [
                 p for p in state.get("positions") or [] if p["id"] not in closed_ids
             ]
+
+        # v2c (2026-12-28): real partial exit at +partial_exit_r - close the
+        # fraction, move the residual SL to breakeven. Skipped in dry-run.
+        partial = await manage_partial_exits(config, state, markets)
+        events.extend(partial.get("events") or [])
 
         decision = await evaluate(config, state, markets, now, econ_events)
         if decision["action"] == "open":

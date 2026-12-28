@@ -4,7 +4,7 @@ AUTH (verified live 2026-11-23 against the eToro agent-portfolios docs and API):
 an agent-portfolio userToken travels in the ``x-user-key`` header TOGETHER with
 the canonical eToro partner ``x-api-key`` (public value documented by eToro in
 etoro-builders/etoro-agent-skills, api-conventions.md). It is NOT an OAuth
-Bearer token: sending it as ``Authorization: Bearer`` returns 401 on every
+Bearer token: sending it as `Authorization: Bearer` returns 401 on every
 route (verified). The main-account x-user-key + x-api-key pair works the same
 way and remains supported as an alternative.
 The WAF bans the default Python user agent, so a custom User-Agent is
@@ -42,12 +42,16 @@ def routes(account: str) -> dict[str, str]:
     """Trading routes for one account segment. ``acc`` keeps the demo paths."""
     acc = "/demo" if account == "demo" else ""
     real = "/real" if account != "demo" else acc
+    v2acc = "demo/" if account == "demo" else ""
     return {
         "pnl": f"/trading/info{real}/pnl",
         "portfolio": f"/trading/info{acc}/portfolio",
         "history": "/trading/info/trade/history",
         "market_close": f"/trading/execution{acc}/market-close-orders/positions/{{position_id}}",
         "market_open": f"/trading/execution{acc}/market-open-orders/by-amount",
+        # v2c (2026-12-28): async SL/TP edit on an open position. The route is
+        # served under /api/v2, NOT /api/v1: build URLs with _api_root().
+        "position_update": f"/v2/trading/{v2acc}positions/{{position_id}}",
     }
 
 
@@ -86,6 +90,11 @@ class EtoroClient:
             )
         return headers
 
+    def _api_root(self) -> str:
+        """'.../api/v1' -> '.../api': v2 routes live under the same api root."""
+        base = self._base.rstrip("/")
+        return base[:-3] if base.endswith("/v1") else base
+
     async def call(
         self,
         method: str,
@@ -95,7 +104,10 @@ class EtoroClient:
         body: dict[str, Any] | None = None,
         request_id: str | None = None,
     ) -> tuple[int, Any]:
-        url = f"{self._base}{path}"
+        if path.startswith("http://") or path.startswith("https://"):
+            url = path
+        else:
+            url = f"{self._base}{path}"
         if params:
             url += "?" + urlencode(params)
         headers = self._headers(request_id)
@@ -225,3 +237,31 @@ class EtoroClient:
             })
         out.sort(key=lambda t: t["closed"])
         return out
+
+    # -- execution (v2c partial exit) ---------------------------------
+    async def update_position_sl(self, position_id: int, sl_rate: float) -> tuple[int, Any]:
+        """PATCH /api/v2 .../positions/{id}: async SL update (202 = accepted).
+
+        Spec (updateRealPosition): at least one SL/TP field required;
+        stopLossType 'fixed' keeps the rate from trailing. The response only
+        carries acceptance metadata (operationId/referenceId), never the
+        applied rate: re-read the position to confirm.
+        """
+        path = self._routes["position_update"].format(position_id=position_id)
+        return await self.call(
+            "PATCH", f"{self._api_root()}{path}",
+            body={"stopLossRate": round(float(sl_rate), 6), "stopLossType": "fixed"},
+        )
+
+    async def close_position_partial(
+        self, position_id: int, instrument_id: int, units: float,
+    ) -> tuple[int, Any]:
+        """Close part of a position: UnitsToDeduct closes only that portion
+        (omitted/null closes the WHOLE position - never send null here).
+        200 means the close order was SUBMITTED; orderForClose carries the id.
+        """
+        path = self._routes["market_close"].format(position_id=position_id)
+        return await self.call(
+            "POST", path,
+            body={"InstrumentId": int(instrument_id), "UnitsToDeduct": round(float(units), 6)},
+        )

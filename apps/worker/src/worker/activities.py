@@ -360,7 +360,9 @@ async def close_position(config: SessionConfig, position: dict[str, Any], reason
 
     client = etoro_lib.EtoroClient()
     path = client._routes["market_close"].format(position_id=position["id"])
-    body = {"InstrumentID": position["instrument_id"]}
+    # Spec casing (createTradingExecutionMarketCloseOrdersPositionsByPositionId):
+    # the required body key is "InstrumentId"; omitted UnitsToDeduct closes all.
+    body = {"InstrumentId": position["instrument_id"]}
     rid = str(uuidlib.uuid4())
     status, data = await client.call("POST", path, body=body, request_id=rid)
     if status in etoro_lib.RETRYABLE:
@@ -422,6 +424,77 @@ async def manage_positions(
     # All closed ids from the time exit (computed twice: determinism preserves order).
     closed = [p["id"] for p in rules.time_exit_positions(positions, now_ctx, config)]
     return {"closed": closed, "events": events, "halted": halted}
+
+
+# ------------------------------------------------------------------
+# v2c: real partial exit (+1R closes the fraction, residual SL to breakeven)
+# ------------------------------------------------------------------
+@workflows.activity(start_to_close_timeout=TIMEOUT)
+async def manage_partial_exits(
+    config: SessionConfig, state: dict[str, Any], markets: dict[int, dict[str, Any]],
+) -> dict[str, Any]:
+    """Close the partial fraction of positions past +partial_exit_r; SL to BE.
+
+    Stateless idempotency: the residual stop moved to breakeven IS the marker
+    (rules.partial_exit_done), so the SL move happens BEFORE the partial
+    close; a failed close after a successful SL move leaves a protected
+    position and never retries (conservative), while the reverse order could
+    double-close. Dry-run sessions skip this pass entirely (the plan is
+    logged at entry time). Failures notify but never halt the session.
+    """
+    events: list[str] = []
+    if config.dry_run:
+        return {"events": events}
+    client = etoro_lib.EtoroClient()
+    for p in state.get("positions") or []:
+        snap = (markets or {}).get(p.get("instrument_id")) or {}
+        ask, bid = snap.get("ask"), snap.get("bid")
+        if not ask or not bid:
+            continue
+        exit_rate = bid if p.get("is_buy") else ask
+        if not rules.partial_exit_due(p, exit_rate, config):
+            continue
+        # 1) residual SL to breakeven FIRST: this is the done-marker.
+        status, _ = await client.update_position_sl(p["id"], p["open_rate"])
+        if status not in (200, 202):
+            events.append(f"partial-exit {p['id']}: breakeven SL move failed: HTTP {status}")
+            await _notify_http(
+                title="eToro agent: partial-exit SL move failed",
+                message=(f"Position {p['id']} (instrument {p.get('instrument_id')}) reached "
+                         f"+{config.partial_exit_r:.1f}R but the breakeven SL update "
+                         f"returned HTTP {status}. Check the position."),
+                priority="high", tags="warning",
+            )
+            continue
+        events.append(f"partial-exit {p['id']}: residual SL moved to breakeven "
+                      f"@ {p['open_rate']:.5f}")
+        # 2) close the partial fraction.
+        ded = rules.partial_exit_units(p, config)
+        if ded <= 0:
+            events.append(f"partial-exit {p['id']}: fraction too small to close, kept whole")
+            continue
+        status, data = await client.close_position_partial(p["id"], p["instrument_id"], ded)
+        if status == 200:
+            order_id = _coerce_order_id(((data or {}).get("orderForClose") or {}).get("orderID"))
+            events.append(f"partial-exit {p['id']}: closed {ded} units (order {order_id})")
+            await _notify_http(
+                title="eToro agent: partial exit executed",
+                message=(f"Position {p['id']} (instrument {p.get('instrument_id')}) hit "
+                         f"+{config.partial_exit_r:.1f}R: {ded} units closed, residual SL "
+                         f"at breakeven, TP untouched."),
+                priority="default", tags="chart_with_upwards_trend",
+            )
+        else:
+            events.append(f"partial-exit {p['id']}: close of {ded} units failed: "
+                          f"HTTP {status} {str(data)[:120]}")
+            await _notify_http(
+                title="eToro agent: partial close failed",
+                message=(f"Position {p['id']} (instrument {p.get('instrument_id')}): SL is at "
+                         f"breakeven but the {ded}-unit close returned HTTP {status}. "
+                         f"Check the position."),
+                priority="high", tags="warning",
+            )
+    return {"events": events}
 
 
 # ------------------------------------------------------------------
