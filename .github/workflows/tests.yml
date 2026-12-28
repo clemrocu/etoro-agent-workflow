@@ -27,6 +27,9 @@ jobs:
           ./.venv/bin/python apps/worker/tests/test_rules.py
           ./.venv/bin/python apps/worker/tests/test_pullback.py
           ./.venv/bin/python apps/worker/tests/test_strategy.py
+          ./.venv/bin/python apps/worker/tests/test_partial_exit.py
+          # test_order.py is NOT here: worker.activities imports httpx,
+          # structlog and mistralai, none of which exist in this minimal venv.
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Frozen-lock sync diagnosis (non-blocking, never fails the job)
         run: |

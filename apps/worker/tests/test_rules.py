@@ -183,22 +183,29 @@ def _():
 @check("v2b fractional sizing: wide-stop indices no longer round to zero")
 def _():
     cfg = SessionConfig()
-    # balance 10000, risk 50 USD, stop distance 0.0150 -> 3333.33 fractional units
-    sizing, reason = rules.size_trade(10000.0, 1.1050, 1.0900, cfg)
+    # w4 (2026-12-28): risk 0.1% -> 10 USD budget on the 10 000 USD balance.
+    # balance 10000, risk 10 USD, stop distance 0.0044 -> 2272.72 fractional units
+    sizing, reason = rules.size_trade(10000.0, 1.1050, 1.1006, cfg)
     assert sizing is not None, reason
-    assert sizing["units"] == 3333.33
+    assert sizing["units"] == 2272.72
     assert sizing["leverage"] in cfg.allowed_leverages
     assert sizing["amount_usd"] * sizing["leverage"] >= 10000.0 * 0.25  # exposure sane
-    # GER40-class block of w2 (dist 100 > budget 50) now sizes fractionally
+    # the w2 fixture (dist 0.0150) now sits BELOW the eToro 1000 USD minimum
+    # exposure at the w4 budget (units 666.66 -> exposure 737 USD): a wide-stop
+    # FX setup is measured and blocked at this risk level, never silently sized.
+    sizing_fx, reason_fx = rules.size_trade(10000.0, 1.1050, 1.0900, cfg)
+    assert sizing_fx is None, "w4 budget 10 USD cannot reach the 1000 USD FX minimum"
+    assert "below the" in reason_fx and "minimum" in reason_fx, reason_fx
+    # GER40-class block of w2 (dist 100 > budget 10) still sizes fractionally
     s_ger, r_ger = rules.size_trade(10000.0, 23000.0, 22900.0, cfg)
     assert s_ger is not None, r_ger
-    assert s_ger["units"] == 0.5, "budget 50 / dist 100 = 0.5 unit, no more floor-to-zero"
-    # NSDQ100-class deep pullback (dist 342): 0.14 unit
-    s_nsdq, r_nsdq = rules.size_trade(10000.0, 26000.0, 25658.0, cfg)
+    assert s_ger["units"] == 0.1, "budget 10 / dist 100 = 0.1 unit, no more floor-to-zero"
+    # NSDQ100-class deep pullback (dist 240): 0.04 unit
+    s_nsdq, r_nsdq = rules.size_trade(10000.0, 26000.0, 25760.0, cfg)
     assert s_nsdq is not None, r_nsdq
-    assert s_nsdq["units"] == 0.14
+    assert s_nsdq["units"] == 0.04
     # risk never overshoots: floor, not round-up
-    assert s_nsdq["units"] * 342.0 <= 50.0 + 1e-9
+    assert s_nsdq["units"] * 240.0 <= 10.0 + 1e-9
     # a stop so wide even 0.01 unit busts the budget: still blocked, measured
     sizing4, reason4 = rules.size_trade(10000.0, 23000.0, 17000.0, cfg)
     assert sizing4 is None, "dist 6000 > budget/0.01: no fractional unit fits"
@@ -208,7 +215,7 @@ def _():
     sizing3, reason3 = rules.size_trade(10000.0, 1.1050, 1.1050, cfg)
     assert sizing3 is None and "stop distance" in reason3
     # stop so close that units explode the margin even at max leverage
-    sizing2, reason2 = rules.size_trade(10000.0, 1.1050, 1.1045, cfg)
+    sizing2, reason2 = rules.size_trade(10000.0, 1.1050, 1.1049, cfg)
     assert sizing2 is None and "margin" in reason2
 
 
@@ -239,9 +246,10 @@ def _():
     assert cfg.weekdays == (0, 1, 2, 3, 4)
     assert cfg.friday_flat_min < cfg.window_end_min
     assert cfg.max_holding_hours >= 24        # swing: multi-day holds allowed
-    assert cfg.daily_stop_pct < 0 and cfg.risk_per_trade <= 0.005
+    # w4 GO reel technique (2026-12-28): dry_run False, risk 0.5% -> 0.1%
+    assert cfg.daily_stop_pct < 0 and cfg.risk_per_trade == 0.001
+    assert cfg.dry_run is False
     # v2b review-actuated knobs (2026-12-11)
-    assert cfg.dry_run is True                 # never moved without Clément's GO
     assert cfg.max_trades_per_day == 6
     assert cfg.tp_r_multiple == 1.5
     assert cfg.partial_exit_r == 1.0 and cfg.partial_exit_fraction == 0.5
@@ -267,3 +275,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
