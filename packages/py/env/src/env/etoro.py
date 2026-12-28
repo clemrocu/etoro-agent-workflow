@@ -18,6 +18,10 @@ class Env(BaseEnv):
     # Agent-portfolio user token (visible once at creation). It is an API user
     # token: it travels in the x-user-key header, never as an OAuth Bearer.
     etoro_token: Annotated[str | None, WorkspaceSecret()] = None
+    # Cheron20 agent-portfolio user token (portfolio created 2026-12-28,
+    # mirrorId 11798898): its OWN secret, so the swing bot's ETORO_TOKEN
+    # (VibeBot1) is never touched. Same transport: x-user-key, never a Bearer.
+    etoro_token_cheron20: Annotated[str | None, WorkspaceSecret()] = None
     # Alternative auth: key pair x-user-key / x-api-key (own account).
     etoro_user_key: Annotated[str | None, WorkspaceSecret()] = None
     etoro_api_key: Annotated[str | None, WorkspaceSecret()] = None
@@ -25,7 +29,7 @@ class Env(BaseEnv):
     ntfy_topic: Annotated[str | None, WorkspaceSecret()] = None
 
     def require(self, name: str) -> str:
-        """The value of setting ``name``, or an error naming the variable to set."""
+        """The value of setting ```name```, or an error naming the variable to set."""
         value = getattr(self, name)
         if not value:
             raise RuntimeError(f"{name.upper()} is not set")
