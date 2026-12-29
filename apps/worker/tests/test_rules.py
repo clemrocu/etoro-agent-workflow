@@ -256,6 +256,37 @@ def _():
     assert cfg.asian_block_end_min <= 8 * 60  # Asia block ends at Europe open
 
 
+@check("market close classification: TP/SL hits vs manual closes")
+def _():
+    # short EuroNatGas 2026-12-28 (live): close 64.70 vs SL 64.707 -> SL hit
+    assert rules.market_close_reason({
+        "close_rate": 64.70, "stop_loss_rate": 64.707, "take_profit_rate": 60.39,
+    }) == "sl"
+    # long OIL 2026-12-23 (live): close 81.38 vs SL 81.40 -> SL hit (TP 84 far)
+    assert rules.market_close_reason({
+        "close_rate": 81.38, "stop_loss_rate": 81.40, "take_profit_rate": 84.0,
+    }) == "sl"
+    # long OIL closing exactly at TP 84 -> TP hit
+    assert rules.market_close_reason({
+        "close_rate": 84.0, "stop_loss_rate": 81.40, "take_profit_rate": 84.0,
+    }) == "tp"
+    # guardrail/manual close (LiveCattle): close far from both attached rates -> None
+    assert rules.market_close_reason({
+        "close_rate": 223.83, "stop_loss_rate": 228.0, "take_profit_rate": 219.5,
+    }) is None
+    # close NEAR the SL but not a fill (Palladium: 919.5 vs SL 918.5, 0.11%
+    # above the 0.1% tolerance) must NOT be classified as an SL hit
+    assert rules.market_close_reason({
+        "close_rate": 919.5, "stop_loss_rate": 918.5, "take_profit_rate": 1250.0,
+    }) is None
+    # placeholder TP never classifies; missing close rate never classifies
+    assert rules.market_close_reason({
+        "close_rate": 918.5, "stop_loss_rate": 918.5, "take_profit_rate": 0.0001,
+    }) == "sl"
+    assert rules.market_close_reason({"stop_loss_rate": 100.0}) is None
+    assert rules.market_close_reason({}) is None
+
+
 def main() -> int:
     failed = 0
     for name, fn in CHECKS:

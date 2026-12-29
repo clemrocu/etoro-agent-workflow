@@ -87,7 +87,10 @@ async def read_account_state(config: SessionConfig) -> dict[str, Any]:
         "positions": positions,
         **_day_stats(trades),
     }
-    if trades is None:
+    if trades is not None:
+        # v2c.1: raw enriched trades feed the broker TP/SL closure detector.
+        state["closed_today"] = trades
+    else:
         state["read_error"] = "trade history unreadable"
     return state
 
@@ -500,6 +503,13 @@ async def manage_partial_exits(
 # ------------------------------------------------------------------
 # notify (ntfy)
 # ------------------------------------------------------------------
+def _paris_stamp(event_time: datetime | None = None) -> str:
+    """Paris timestamp carried in every notification, e.g. '29/12/2026 15h04'."""
+    now = event_time or datetime.now(PARIS)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return now.astimezone(PARIS).strftime("%d/%m/%Y %Hh%M (Paris)")
+
 def _header_value(value: str) -> str:
     """httpx refuses non-ASCII header values: encode them as %XX UTF-8 (ntfy native)."""
     if value.isascii():
@@ -509,8 +519,17 @@ def _header_value(value: str) -> str:
     )
 
 
-async def _notify_http(title: str, message: str, priority: str = "default", tags: str = "") -> dict[str, Any]:
-    """Plain helper (activities never call other activities): publish to ntfy."""
+async def _notify_http(
+    title: str, message: str, priority: str = "default", tags: str = "",
+    event_time: datetime | None = None,
+) -> dict[str, Any]:
+    """Plain helper (activities never call other activities): publish to ntfy.
+
+    Every notification carries the event's eToro timestamp in Paris time:
+    `event_time` when the event has its own eToro time (a broker-side close),
+    the send time otherwise (the event IS the send).
+    """
+    message = f"{message}\n\nHorodatage eToro (Paris) : {_paris_stamp(event_time)}"
     topic = etoro_env.ntfy_topic
     if not topic:
         logger.warning("ntfy topic absent: notification skipped", title=title)
@@ -535,3 +554,54 @@ async def _notify_http(title: str, message: str, priority: str = "default", tags
 async def notify(title: str, message: str, priority: str = "default", tags: str = "") -> dict[str, Any]:
     """Publish to ntfy. Missing topic logs a warning and returns not-delivered."""
     return await _notify_http(title, message, priority, tags)
+
+
+# ------------------------------------------------------------------
+# v2c.1 broker-side TP/SL closures (2026-12-29)
+# ------------------------------------------------------------------
+MARKET_CLOSE_WINDOW_MIN = 16   # poll cadence 15 min + margin (see docstring)
+
+@workflows.activity(start_to_close_timeout=TIMEOUT)
+async def notify_market_closes(state: dict[str, Any]) -> list[str]:
+    """Notify broker-side TP/SL closures among today's closed trades.
+
+    manage_positions only sees the exits IT triggers: a TP or SL hit closes
+    the position on the broker side and only surfaces in the trade history
+    (state["closed_today"], enriched by read_account_state). Stateless dedupe:
+    only trades closed within the last MARKET_CLOSE_WINDOW_MIN minutes notify -
+    under the 15-minute poll cadence the first poll after the fill is the only
+    one inside the window, so a fill notifies twice only if it happened <= ~1
+    minute before a poll. Bot-side closes (day stop, time exit, partial exit)
+    fill at the live market price and never match the attached rate, so they
+    are not re-notified here. Classification misses gapped-through stops by
+    design (rules.market_close_reason).
+    """
+    events: list[str] = []
+    for t in state.get("closed_today") or []:
+        reason = rules.market_close_reason(t)
+        if not reason:
+            continue
+        try:
+            closed = datetime.fromisoformat(str(t["closed"]).replace("Z", "+00:00"))
+        except (KeyError, ValueError):
+            continue
+        age_s = (datetime.now(timezone.utc) - closed).total_seconds()
+        if age_s < 0 or age_s > MARKET_CLOSE_WINDOW_MIN * 60:
+            continue
+        label = "take-profit hit" if reason == "tp" else "stop-loss hit"
+        sym = t.get("symbol") or f"instrument {t.get('instrument_id')}"
+        await _notify_http(
+            title=f"eToro agent: position closed ({label})",
+            message=(
+                f"Position {t.get('position_id')} ({t.get('direction') or ''} {sym}, "
+                f"{t.get('units')} units) was closed by its {label} at "
+                f"{t.get('close_rate'):.5f}. Net {t.get('net', 0.0):+.2f} USD."
+            ),
+            priority="default" if reason == "tp" else "high",
+            tags="chart_with_upwards_trend" if reason == "tp" else "chart_with_downwards_trend",
+            event_time=closed,
+        )
+        events.append(
+            f"market close {t.get('position_id')}: {label} @ {t.get('close_rate')}"
+        )
+    return events

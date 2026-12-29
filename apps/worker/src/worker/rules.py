@@ -275,3 +275,32 @@ def partial_exit_units(position: dict, config: SessionConfig) -> float:
     if ded <= 0 or ded >= units:
         return 0.0
     return ded
+
+
+# ------------------------------------------------------------------
+# v2c.1 broker TP/SL closure detection (2026-12-29)
+# ------------------------------------------------------------------
+CLOSE_MATCH_TOL = 0.001    # broker SL/TP fills land within a tick of the rate
+
+def market_close_reason(trade: dict) -> str | None:
+    """"tp" | "sl" | None: whether the broker closed the trade at its attached TP/SL.
+
+    The trade-history route carries no close-reason field, so the classification
+    is the proximity of the close rate to the attached structural rate (0.1%
+    relative, verified on live fills: 64.70 vs SL 64.707 and 81.38 vs SL 81.40).
+    Placeholder rates (near-zero TP/SL) never sit within 0.1% of a real close,
+    and bot-side closes (day stop, time exit, partial exit) fill at the live
+    market price, one R away from the stop by construction. A gapped-through
+    stop filled far below the rate is deliberately NOT classified (misses are
+    safer than false "SL hit" claims).
+    """
+    close_rate = trade.get("close_rate")
+    if not close_rate:
+        return None
+    for kind, key in (("tp", "take_profit_rate"), ("sl", "stop_loss_rate")):
+        ref = trade.get(key)
+        if not ref or ref <= 0:
+            continue
+        if abs(close_rate - ref) / ref <= CLOSE_MATCH_TOL:
+            return kind
+    return None

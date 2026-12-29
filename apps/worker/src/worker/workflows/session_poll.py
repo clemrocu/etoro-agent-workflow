@@ -18,6 +18,7 @@ with workflow.unsafe.imports_passed_through():
         evaluate,
         manage_partial_exits,
         manage_positions,
+        notify_market_closes,
         now_context,
         place_entry,
         read_account_state,
@@ -76,6 +77,10 @@ class SessionPoll:
 
         managed = await manage_positions(config, state, now)
         events = list(managed["events"])
+        # v2c.1 (2026-12-29): broker-side TP/SL closures never pass through
+        # manage_positions; detected on today's closed trades (stateless
+        # window dedupe) and notified with their eToro close time (Paris).
+        events.extend(await notify_market_closes(state))
 
         # A managed exit failure halts the session: skip the entry.
         if state.get("read_error"):

@@ -38,6 +38,14 @@ USER_AGENT = "etoro-agent-workflow/2.0"
 PARTNER_API_KEY = "sdgdskldFPLGfjHn1421dgnlxdGTbngdflg6290bRjslfihsjhSDsdgGHH25hjf"
 
 
+def _float_or_none(value: Any) -> float | None:
+    """Best-effort float: history rows always carry numbers, gaps stay None."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def routes(account: str) -> dict[str, str]:
     """Trading routes for one account segment. ``acc`` keeps the demo paths."""
     acc = "/demo" if account == "demo" else ""
@@ -232,8 +240,16 @@ class EtoroClient:
             out.append({
                 "position_id": t.get("positionId"),
                 "instrument_id": t.get("instrumentId"),
+                # v2c.1 (2026-12-29): raw close context for the broker TP/SL
+                # closure detector (no close-reason field exists upstream).
+                "symbol": (t.get("market") or {}).get("symbol"),
+                "direction": t.get("direction"),
+                "units": t.get("units"),
                 "net": float(t.get("netProfit") or 0.0) - float(t.get("fees") or 0.0),
                 "closed": closed.isoformat(),
+                "close_rate": _float_or_none(t.get("closeRate")),
+                "stop_loss_rate": _float_or_none(t.get("stopLossRate")),
+                "take_profit_rate": _float_or_none(t.get("takeProfitRate")),
             })
         out.sort(key=lambda t: t["closed"])
         return out
