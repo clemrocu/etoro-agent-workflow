@@ -243,7 +243,11 @@ class EtoroClient:
                 # v2c.1 (2026-12-29): raw close context for the broker TP/SL
                 # closure detector (no close-reason field exists upstream).
                 "symbol": (t.get("market") or {}).get("symbol"),
-                "direction": t.get("direction"),
+                # v2c.2 (2026-12-30): history rows carry NO market/symbol and
+                # NO direction field (verified live: isBuy/openRate/closeRate/...),
+                # so the direction travels as is_buy and the label resolves
+                # from the strategy universe map at notification time.
+                "is_buy": t.get("isBuy"),
                 "units": t.get("units"),
                 "net": float(t.get("netProfit") or 0.0) - float(t.get("fees") or 0.0),
                 "closed": closed.isoformat(),

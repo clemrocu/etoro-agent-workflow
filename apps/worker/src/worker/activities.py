@@ -589,14 +589,14 @@ async def notify_market_closes(state: dict[str, Any]) -> list[str]:
         if age_s < 0 or age_s > MARKET_CLOSE_WINDOW_MIN * 60:
             continue
         label = "take-profit hit" if reason == "tp" else "stop-loss hit"
-        sym = t.get("symbol") or f"instrument {t.get('instrument_id')}"
+        # v2c.2 (2026-12-30): the ntfy text is French, shows the instrument
+        # label (history rows carry no symbol) and converts the net to
+        # mirror value; the PollResult event below keeps the historical
+        # English format (the weekly review parses it).
+        title, message = rules.market_close_notification(t, reason)
         await _notify_http(
-            title=f"eToro agent: position closed ({label})",
-            message=(
-                f"Position {t.get('position_id')} ({t.get('direction') or ''} {sym}, "
-                f"{t.get('units')} units) was closed by its {label} at "
-                f"{t.get('close_rate'):.5f}. Net {t.get('net', 0.0):+.2f} USD."
-            ),
+            title=title,
+            message=message,
             priority="default" if reason == "tp" else "high",
             tags="chart_with_upwards_trend" if reason == "tp" else "chart_with_downwards_trend",
             event_time=closed,

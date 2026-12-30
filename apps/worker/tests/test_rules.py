@@ -11,7 +11,7 @@ _ROOT = os.path.dirname(__file__)
 sys.path.insert(0, os.path.join(_ROOT, "..", "src"))
 
 from worker.config import SessionConfig  # noqa: E402
-from worker import rules  # noqa: E402
+from worker import pullback, rules  # noqa: E402
 
 CHECKS = []
 
@@ -286,6 +286,40 @@ def _():
     assert rules.market_close_reason({"stop_loss_rate": 100.0}) is None
     assert rules.market_close_reason({}) is None
 
+
+@check("market close notification: French, label, mirror value (v2c.2)")
+def _():
+    # First live SL (2026-12-30): NSDQ100 buy stopped, net -19.98 USD on
+    # the agent -> label NSDQ100 (not 'instrument 28'), mirror headline.
+    title, message = rules.market_close_notification({
+        "position_id": 3666402381, "instrument_id": 28, "symbol": None,
+        "is_buy": True, "units": 0.070071, "net": -19.98,
+        "close_rate": 27611.2, "stop_loss_rate": 27610.94,
+    }, "sl")
+    assert title == "eToro agent : position fermée (stop-loss)", title
+    assert "NSDQ100" in message and "instrument 28" not in message
+    assert "achat NSDQ100" in message, message
+    assert "-1,00 $ en valeur miroir" in message, message
+    assert "(-19,98 $ sur le compte agent)" in message, message
+
+
+@check("market close notification: TP, vente, unknown id, universe coverage")
+def _():
+    title, message = rules.market_close_notification({
+        "position_id": 1, "instrument_id": 18, "symbol": "GOLD",
+        "is_buy": False, "units": 0.015997, "net": 0.46,
+        "close_rate": 3574.83, "take_profit_rate": 3577.21,
+    }, "tp")
+    assert title == "eToro agent : position fermée (take-profit)", title
+    assert "vente GOLD" in message and "+0,02 $ en valeur miroir" in message
+    # unknown instrument id: raw-label fallback, no crash, no side word
+    _, msg = rules.market_close_notification({
+        "instrument_id": 319, "is_buy": None, "units": 1, "net": -15.86,
+        "close_rate": 64.7,
+    }, "sl")
+    assert "instrument 319" in msg and "achat" not in msg and "vente" not in msg
+    # the label map covers exactly the traded universe
+    assert set(pullback.UNIVERSE) == set(rules.INSTRUMENT_CURRENCIES)
 
 def main() -> int:
     failed = 0

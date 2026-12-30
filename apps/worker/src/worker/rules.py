@@ -8,6 +8,7 @@ This module is the project's core risk surface: change it with care.
 import math
 from datetime import datetime, timedelta
 
+from worker import pullback
 from worker.config import SessionConfig
 
 
@@ -304,3 +305,60 @@ def market_close_reason(trade: dict) -> str | None:
         if abs(close_rate - ref) / ref <= CLOSE_MATCH_TOL:
             return kind
     return None
+
+# ------------------------------------------------------------------
+# v2c.2 market-close notification text (2026-12-30)
+# ------------------------------------------------------------------
+# User-facing notifications are French, show the instrument LABEL and
+# express results in MIRROR value: the agent portfolio's 10 000 USD
+# virtual credit is mirrored at 5 % into the caller's account
+# (mirrorId 11759623, config docstring) - the project's reporting
+# convention (knowledge bot-ia-etoro: "toujours parler en valeur du
+# miroir").
+MIRROR_FRACTION = 0.05
+
+
+def instrument_label(instrument_id) -> str:
+    """User-facing label of an instrument id: eToro symbol, else the raw id.
+
+    The trade-history rows carry NO symbol (verified live 2026-12-30:
+    only instrumentId/isBuy/openRate/...), so labels resolve from the
+    strategy universe (pullback.UNIVERSE).
+    """
+    try:
+        iid = int(instrument_id)
+    except (TypeError, ValueError):
+        return "instrument inconnu"
+    return pullback.UNIVERSE.get(iid) or f"instrument {iid}"
+
+
+def _fr_amount(value: float) -> str:
+    """French money format: signed, comma decimal ('-19,98' / '+1,00')."""
+    return f"{float(value):+.2f}".replace(".", ",")
+
+
+def market_close_notification(trade: dict, reason: str) -> tuple[str, str]:
+    """(title, message) of the ntfy notification for a broker TP/SL close.
+
+    v2c.2 (2026-12-30): French text, instrument label instead of the raw
+    id, net converted to mirror value. The first live notification read
+    'instrument 28' with an agent-only USD amount: the history rows
+    carry no symbol and no direction. Pure: the caller owns
+    priority/tags/dedup, and the PollResult event keeps its historical
+    English format (the weekly review parses it).
+    """
+    label = "take-profit" if reason == "tp" else "stop-loss"
+    sym = trade.get("symbol") or instrument_label(trade.get("instrument_id"))
+    side = {True: "achat", False: "vente"}.get(trade.get("is_buy"))
+    head = f"Position {trade.get('position_id')} ({sym}, {trade.get('units')} unités)"
+    if side:
+        head = (f"Position {trade.get('position_id')} ({side} {sym}, "
+                f"{trade.get('units')} unités)")
+    net = float(trade.get("net") or 0.0)
+    rate = trade.get("close_rate") or 0.0
+    message = (
+        f"{head} fermée par son {label} à {rate:.5f}.\n"
+        f"Résultat net ≈ {_fr_amount(net * MIRROR_FRACTION)} $ en valeur miroir "
+        f"({_fr_amount(net)} $ sur le compte agent)."
+    )
+    return f"eToro agent : position fermée ({label})", message
